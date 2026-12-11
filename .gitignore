@@ -1,0 +1,5 @@
+*.keras
+*.h5
+label_encoder.json
+TESS/
+*.zip

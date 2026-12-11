@@ -1,122 +1,189 @@
+"""Emotion recognition from speech: MFCC features + a small CNN.
+
+Usage:
+    python code --data-dir path/to/wavs      # train, write confusion_matrix.png + model
+    python code --predict path/to/file.wav   # predict one file with the saved model
+
+Labels are read from the file name: either an emotion word (angry, disgust, fear,
+happy, neutral, sad, surprise, calm) or the RAVDESS code in the third field of
+"03-01-05-01-01-01-01.wav".
+"""
+
+import argparse
+import json
 import os
+
 import librosa
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from tensorflow.keras import layers, models, utils
 
-DATA_PATH = ""
 SAMPLE_RATE = 22050
 DURATION = 3
 N_MFCC = 40
 TARGET_LENGTH = 130
+MODEL_PATH = "emotion_model.keras"
+LABELS_PATH = "label_encoder.json"
 
- def extract_label(filename):
-    emotion_map = {
-        'angry': 'angry',
-        'disgust': 'disgust',
-        'fear': 'fear',
-        'happy': 'happy',
-        'neutral': 'neutral',
-        'ps': 'pleasant_surprise',
-        'sad': 'sad'
-    }
-    for key in emotion_map:
-        if key in filename.lower():
-            return emotion_map[key]
-    return 'unknown'
+EMOTION_WORDS = {
+    "angry": "angry", "anger": "angry",
+    "disgust": "disgust",
+    "fear": "fear", "fearful": "fear",
+    "happy": "happy", "happiness": "happy",
+    "neutral": "neutral",
+    "ps": "pleasant_surprise", "pleasant_surprise": "pleasant_surprise", "surprise": "pleasant_surprise", "surprised": "pleasant_surprise",
+    "sad": "sad", "sadness": "sad",
+    "calm": "calm",
+}
+RAVDESS_CODES = {
+    "01": "neutral", "02": "calm", "03": "happy", "04": "sad",
+    "05": "angry", "06": "fear", "07": "disgust", "08": "pleasant_surprise",
+}
 
-  def extract_features(file_path):
+
+def extract_label(filename):
+    """Emotion for one file, from an emotion word or a RAVDESS code."""
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    parts = stem.split("-")
+    if len(parts) >= 3 and parts[2] in RAVDESS_CODES:
+        return RAVDESS_CODES[parts[2]]
+    lowered = stem.lower()
+    for key, label in EMOTION_WORDS.items():
+        if key in lowered:
+            return label
+    return "unknown"
+
+
+def extract_features(file_path):
+    """MFCC frames, padded or cut to TARGET_LENGTH."""
     signal, sr = librosa.load(file_path, sr=SAMPLE_RATE, duration=DURATION)
     mfccs = librosa.feature.mfcc(y=signal, sr=sr, n_mfcc=N_MFCC).T
-
     if mfccs.shape[0] < TARGET_LENGTH:
         pad_width = TARGET_LENGTH - mfccs.shape[0]
-        mfccs = np.pad(mfccs, pad_width=((0, pad_width), (0, 0)), mode='constant')
+        mfccs = np.pad(mfccs, pad_width=((0, pad_width), (0, 0)), mode="constant")
     else:
         mfccs = mfccs[:TARGET_LENGTH]
     return mfccs
 
-  features = []
-labels = []
 
-for root, dirs, files in os.walk(DATA_PATH):
-    for file in files:
-        if file.endswith(".wav"):
-            file_path = os.path.join(root, file)
-            label = extract_label(file)
-            if label != 'unknown':
-                mfcc = extract_features(file_path)
-                features.append(mfcc)
-                labels.append(label)
-
-print(f"Loaded {len(features)} samples.")
-
-X = np.array(features)
-y = np.array(labels)
-
-encoder = LabelEncoder()
-y_encoded = encoder.fit_transform(y)
-y_onehot = utils.to_categorical(y_encoded)
-
-X_train, X_test, y_train, y_test = train_test_split(X, y_onehot, test_size=0.2, random_state=42)
-
-X_train_cnn = X_train.reshape(X_train.shape[0], TARGET_LENGTH, N_MFCC, 1)
-X_test_cnn = X_test.reshape(X_test.shape[0], TARGET_LENGTH, N_MFCC, 1)
-
-print("Input shape:", X_train_cnn.shape)
-print("Number of classes:", len(encoder.classes_))
-
-model = models.Sequential([
-    layers.Input(shape=(TARGET_LENGTH, N_MFCC, 1)),
-    layers.Conv2D(32, (3,3), activation='relu'),
-    layers.MaxPooling2D((2,2)),
-    layers.Conv2D(64, (3,3), activation='relu'),
-    layers.MaxPooling2D((2,2)),
-    layers.Flatten(),
-    layers.Dense(128, activation='relu'),
-    layers.Dropout(0.3),
-    layers.Dense(len(encoder.classes_), activation='softmax')
-])
-
-model.compile(optimizer='adam', loss='categorical_crossentropy', metrics=['accuracy'])
-model.summary()
-
-history = model.fit(X_train_cnn, y_train,
-                    epochs=20,
-                    batch_size=32,
-                    validation_data=(X_test_cnn, y_test))
+def build_model(num_classes):
+    model = models.Sequential([
+        layers.Input(shape=(TARGET_LENGTH, N_MFCC, 1)),
+        layers.Conv2D(32, (3, 3), activation="relu"),
+        layers.MaxPooling2D((2, 2)),
+        layers.Conv2D(64, (3, 3), activation="relu"),
+        layers.MaxPooling2D((2, 2)),
+        layers.Flatten(),
+        layers.Dense(128, activation="relu"),
+        layers.Dropout(0.3),
+        layers.Dense(num_classes, activation="softmax"),
+    ])
+    model.compile(optimizer="adam", loss="categorical_crossentropy", metrics=["accuracy"])
+    return model
 
 
-test_loss, test_accuracy = model.evaluate(X_test_cnn, y_test)
-print(f"Test Accuracy: {test_accuracy * 100:.2f}%")
+def load_dataset(data_dir):
+    features, labels = [], []
+    for root, _dirs, files in os.walk(data_dir):
+        for name in files:
+            if not name.endswith(".wav"):
+                continue
+            label = extract_label(name)
+            if label == "unknown":
+                continue
+            features.append(extract_features(os.path.join(root, name)))
+            labels.append(label)
+    print(f"Loaded {len(features)} samples from {data_dir}")
+    return np.array(features), np.array(labels)
 
-plt.figure(figsize=(8,5))
-plt.plot(history.history['accuracy'], label='Train Accuracy')
-plt.plot(history.history['val_accuracy'], label='Validation Accuracy')
-plt.title('Model Accuracy')
-plt.xlabel('Epoch')
-plt.ylabel('Accuracy')
-plt.legend()
-plt.grid(True)
-plt.show()
 
-def predict_emotion(file_path):
-    signal, sr = librosa.load(file_path, sr=SAMPLE_RATE, duration=DURATION)
-    mfccs = librosa.feature.mfcc(y=signal, sr=sr, n_mfcc=N_MFCC).T
+def train(data_dir, epochs, batch_size, out_dir):
+    X, y = load_dataset(data_dir)
+    encoder = LabelEncoder()
+    y_encoded = encoder.fit_transform(y)
+    y_onehot = utils.to_categorical(y_encoded)
 
-    if mfccs.shape[0] < TARGET_LENGTH:
-        pad_width = TARGET_LENGTH - mfccs.shape[0]
-        mfccs = np.pad(mfccs, pad_width=((0, pad_width), (0, 0)), mode='constant')
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y_onehot, test_size=0.2, random_state=42, stratify=y_encoded
+    )
+    X_train_cnn = X_train.reshape(X_train.shape[0], TARGET_LENGTH, N_MFCC, 1)
+    X_test_cnn = X_test.reshape(X_test.shape[0], TARGET_LENGTH, N_MFCC, 1)
+
+    print("Input shape:", X_train_cnn.shape)
+    print("Classes:", list(encoder.classes_))
+
+    model = build_model(len(encoder.classes_))
+    history = model.fit(
+        X_train_cnn, y_train,
+        epochs=epochs, batch_size=batch_size,
+        validation_data=(X_test_cnn, y_test),
+    )
+
+    loss, test_accuracy = model.evaluate(X_test_cnn, y_test, verbose=0)
+    print(f"Test accuracy: {test_accuracy * 100:.2f}% (loss {loss:.4f})")
+
+    y_pred = np.argmax(model.predict(X_test_cnn, verbose=0), axis=1)
+    y_true = np.argmax(y_test, axis=1)
+    print(classification_report(y_true, y_pred, target_names=encoder.classes_, digits=3, zero_division=0))
+
+    cm = confusion_matrix(y_true, y_pred)
+    fig, ax = plt.subplots(figsize=(7.5, 6.5))
+    im = ax.imshow(cm, cmap="Blues")
+    ax.set_xticks(range(len(encoder.classes_)), encoder.classes_, rotation=45, ha="right")
+    ax.set_yticks(range(len(encoder.classes_)), encoder.classes_)
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    ax.set_title(f"Confusion matrix — {len(X_test)} held-out clips, accuracy {test_accuracy * 100:.1f}%")
+    for i in range(cm.shape[0]):
+        for j in range(cm.shape[1]):
+            ax.text(j, i, str(cm[i, j]), ha="center", va="center",
+                    color="white" if cm[i, j] > cm.max() / 2 else "black", fontsize=9)
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    fig.tight_layout()
+    os.makedirs(out_dir, exist_ok=True)
+    fig.savefig(os.path.join(out_dir, "confusion_matrix.png"), dpi=150)
+
+    model.save(MODEL_PATH)
+    with open(LABELS_PATH, "w", encoding="utf-8") as f:
+        json.dump(list(encoder.classes_), f)
+    print(f"Saved {MODEL_PATH}, {LABELS_PATH} and confusion_matrix.png")
+
+    print("\nPer-epoch accuracy (for the training curve):")
+    for i, (a, v) in enumerate(zip(history.history["accuracy"], history.history["val_accuracy"]), 1):
+        print(f"  epoch {i:2d}  train {a:.3f}  val {v:.3f}")
+
+
+def predict(file_path):
+    from tensorflow.keras.models import load_model
+    model = load_model(MODEL_PATH)
+    with open(LABELS_PATH, encoding="utf-8") as f:
+        classes = json.load(f)
+    mfcc = extract_features(file_path)
+    probs = model.predict(mfcc.reshape(1, TARGET_LENGTH, N_MFCC, 1), verbose=0)[0]
+    order = np.argsort(probs)[::-1]
+    print(f"File: {file_path}")
+    print(f"Predicted emotion: {classes[order[0]]}  ({probs[order[0]] * 100:.1f}%)")
+    print("Scores:")
+    for idx in order:
+        print(f"  {classes[idx]:<18} {probs[idx] * 100:5.1f}%")
+    return classes[order[0]]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Emotion recognition from speech (MFCC + CNN)")
+    parser.add_argument("--data-dir", default="TESS", help="Folder with .wav files to train on")
+    parser.add_argument("--predict", default=None, help="Predict the emotion of one .wav file")
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--out-dir", default=".", help="Where confusion_matrix.png is written")
+    args = parser.parse_args()
+
+    if args.predict:
+        predict(args.predict)
     else:
-        mfccs = mfccs[:TARGET_LENGTH]
-
-    input_data = mfccs.reshape(1, TARGET_LENGTH, N_MFCC, 1)
-    prediction = model.predict(input_data)
-    predicted_label = encoder.classes_[np.argmax(prediction)]
-
-    print(f"🔈 Predicted Emotion: {predicted_label}")
-    return predicted_label
-
-  predict_emotion("")
+        train(args.data_dir, args.epochs, args.batch_size, args.out_dir)

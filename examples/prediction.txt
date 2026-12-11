@@ -1,0 +1,15 @@
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1797017926.521402    4486 cpu_feature_guard.cc:227] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX512F AVX512_VNNI AVX512_BF16 AVX512_FP16 AVX_VNNI FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+File: /downloads/work/ravdess_wavs/happy_10_00361.wav
+Predicted emotion: happy  (99.7%)
+Scores:
+  happy               99.7%
+  fear                 0.3%
+  sad                  0.0%
+  pleasant_surprise    0.0%
+  angry                0.0%
+  disgust              0.0%
+  calm                 0.0%
+  neutral              0.0%
